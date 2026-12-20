@@ -1,0 +1,829 @@
+================================================================================
+APPDROP - MASTER ARCHITECTURE & REBUILD SPECIFICATION DOCUMENT
+================================================================================
+Target Platform : AppDrop (Android APK Distribution Hub)
+Architecture    : React 19 + TypeScript + Vite 8 + Tailwind CSS v4 + Express + Firebase
+Design System   : Liquid Glass Design System (v1.0.0)
+Deployment      : GitHub Actions (Bun) -> GitHub Pages + Optional Express Backend
+
+This document reverse-engineers the complete application architecture so an
+engineer can rebuild AppDrop from scratch with decoupled persistence and
+manual Firebase/Express configuration placeholders.
+
+--------------------------------------------------------------------------------
+TABLE OF CONTENTS
+--------------------------------------------------------------------------------
+1. SYSTEM ARCHITECTURE & DATA FLOW
+   1.1 Technology Stack & Dependencies
+   1.2 Repository & Module Layout
+   1.3 Client-Side State Management (AppContext & AdContext)
+   1.4 Hash-Based SPA Router & Route Guarding
+   1.5 Client-Side APK Inspection, Upload & Download Flow
+   1.6 Multi-Tier Synchronization & Tombstone Reconciliation
+2. DATA MODEL & VALIDATION
+   2.1 Core Domain Entities (TypeScript Interfaces & Blueprint)
+   2.2 Validation Rules & Pure Logic Modules
+   2.3 Streaming SHA-256 & Binary AndroidManifest.xml (AXML) Parser
+   2.4 Version Policy, Rollback & Deletion Reconciliation Helpers
+   2.5 Analytics Aggregation, Download Formatting & Mobile Install Helpers
+3. DECOUPLED BACKEND & FIREBASE PLACEHOLDERS
+   3.1 Decoupled Persistence Strategy
+   3.2 Placeholder Configuration Files (.env.example & firebase-applet-config.json)
+   3.3 Manual Firebase Setup & Quota Circuit-Breaker Integration
+   3.4 Security Rules Specification (firestore.rules & storage.rules)
+   3.5 Optional Express Binary & Catalog Server API (server.ts)
+4. UI/UX DESIGN SYSTEM (LIQUID GLASS SPECIFICATION)
+   4.1 Typography Scale & Font Loading
+   4.2 Light Mode & Dark Mode Token Dictionary
+   4.3 Ambient Backdrop & Glass Surface Recipes (Blur, Borders, Specular)
+   4.4 Elevation Shadows, Shape Radii & 4px Spacing Grid
+   4.5 Responsive Grid, Navigation & Component Primitives
+   4.6 Motion Curves & Accessibility Constraints
+5. CI/CD & DEPLOYMENT ARCHITECTURE
+   5.1 Vite Base Path & Build-Time Environment Injection
+   5.2 GitHub Actions Workflow (.github/workflows/deploy.yml)
+   5.3 Automated Pipeline Trigger (repository_dispatch & Deploy Hooks)
+   5.4 Step-by-Step From-Scratch Rebuild Checklist
+
+================================================================================
+1. SYSTEM ARCHITECTURE & DATA FLOW
+================================================================================
+
+1.1 Technology Stack & Dependencies
+--------------------------------------------------------------------------------
+Runtime & Build:
+- Node.js >= 20 / Bun (CI uses Bun via oven-sh/setup-bun@v2)
+- React 19 (^19.0.1) + React DOM 19
+- Vite 8 (^8.3.0) with @vitejs/plugin-react (^6.1.1)
+- TypeScript (~7.0.2) checked via `tsc --noEmit` (`npm run lint`)
+- Tailwind CSS v4 (^4.3.3) via `@tailwindcss/vite`
+- Express 4 (^4.21.2) + Multer 2 (^2.5.0) for optional binary/catalog server
+- Firebase Web SDK v13 (^13.0.0) (Auth, Firestore, Storage)
+- Icons: `lucide-react` (^0.546.0)
+- Animation: `motion` (^12.23.24)
+- Dev/Test Runner: `tsx` (^4.21.0) using Node built-in `node:test` runner
+
+NPM Scripts (package.json):
+- `dev`: `tsx server.ts` (Express + Vite middleware on port 3000)
+- `start`: `node server.ts` (Production Express serving `dist/` + API)
+- `build`: `vite build` (Outputs static SPA to `./dist`)
+- `lint`: `tsc --noEmit`
+- `test`: `tsx --test src/lib/*.test.ts` (7 decoupled unit test suites)
+
+1.2 Repository & Module Layout
+--------------------------------------------------------------------------------
+/
+├── index.html                        # Root HTML, Plus Jakarta Sans font, OG tags
+├── package.json                      # Scripts & dependency manifest
+├── vite.config.ts                    # Vite config, base: '/App-drop/', admin email inject
+├── server.ts                         # Express server (port 3000), Vite dev middleware, /api/*
+├── firebase-blueprint.json           # Canonical entity schemas & Firestore collections
+├── firestore.rules                   # Firestore validation & access control rules
+├── storage.rules                     # Firebase Cloud Storage rules (500 MB cap)
+├── firebase-applet-config.json       # [PLACEHOLDER] Firebase web project credentials
+├── .env.example                      # Environment variable template
+├── .github/workflows/deploy.yml      # Bun CI/CD pipeline -> GitHub Pages
+└── src/
+    ├── main.tsx                      # React root mount
+    ├── App.tsx                       # Root shell, route switcher, global banners
+    ├── index.css                     # Tailwind v4 import + Liquid Glass CSS variables
+    ├── types/index.ts                # Shared domain TypeScript interfaces
+    ├── theme/liquidGlassTokens.ts    # Central design token dictionary
+    ├── context/
+    │   ├── AppContext.tsx            # Global store, router, auth, sync, CRUD, upload
+    │   └── AdContext.tsx             # Decoupled ad hook (disabled in production)
+    ├── lib/
+    │   ├── firebase.ts               # Firebase init, admin email check, quota circuit breaker
+    │   ├── apkValidator.ts           # Streaming SHA-256 + ZIP/AXML parser + validation
+    │   ├── binaryStorage.ts          # 5-tier binary persistence (IDB, Cache, Express, GCS, Firestore)
+    │   ├── versionPolicy.ts          # State machine, rollback, tombstone & catalog merge
+    │   ├── analyticsTracker.ts       # Idempotent download tracking & daily aggregates
+    │   ├── downloadHelper.ts         # Filename sanitization, speed ETA, direct href builder
+    │   ├── mobileInstallHelper.ts    # Android OEM install steps & error diagnostics
+    │   ├── pipelineTrigger.ts        # GitHub Actions / webhook trigger emitter
+    │   └── seedData.ts               # Clean initial empty catalog + default SystemConfig
+    └── components/
+        ├── common/                   # GlassComponents.tsx, QuotaNoticeBanner.tsx
+        ├── layout/                   # Navbar.tsx, Footer.tsx
+        ├── public/                   # HomeView, AppCard, AppDetailsView, MaintenanceBanner, StaticPages
+        └── admin/                    # AdminLogin, AdminLayout, AdminDashboard, AppManager,
+                                      # ApkUploader, VersionManager, AnalyticsView, StorageView,
+                                      # ActivityLogView, SettingsView
+
+1.3 Client-Side State Management (AppContext & AdContext)
+--------------------------------------------------------------------------------
+Provider Hierarchy (src/App.tsx):
+  <AppProvider>
+    <AdProvider>
+      <AppContent />
+    </AdProvider>
+  </AppProvider>
+
+AppContext State Domains:
+1. UI & Theme State:
+   - `theme`: `'light' | 'dark'` (hydrated from `localStorage['appdrop_theme']` or
+     `prefers-color-scheme: dark`, synced to `document.documentElement.classList`).
+   - `currentRoute`, `selectedAppId`, `selectedCategory`, `searchQuery`.
+2. Domain Catalog State (all hydrated synchronously from localStorage caches on boot,
+   then reconciled with Express `/api/catalog` and Firestore `onSnapshot`):
+   - `apps: AppRecord[]`                -> `localStorage['appdrop_apps_cache']`
+   - `versions: VersionRecord[]`        -> `localStorage['appdrop_versions_cache']`
+   - `downloadStats: DownloadStat[]`    -> `localStorage['appdrop_stats_cache']`
+   - `auditLogs: AuditLog[]`            -> `localStorage['appdrop_logs_cache']`
+   - `systemConfig: SystemConfig`       -> `localStorage['appdrop_config_cache']`
+   - `deletedTombstonesRef`             -> `localStorage['appdrop_deleted_tombstones_v1']`
+   - Note: `isLegacyDemoApp` / `isLegacyDemoVersion` strip any legacy demo IDs on load.
+3. Auth & Admin State:
+   - `user: AdminUser | null`, `isAdmin: boolean`, `authLoading: boolean`.
+   - `onAuthStateChanged` verifies `fbUser.email` via `isAuthorizedAdminEmail()`.
+   - Preview fallback: `sessionStorage['appdrop_simulated_admin']` allows preview admin
+     sessions bound to the configured admin email.
+4. Runtime Infrastructure & Upload State:
+   - `backendStatus: { checked, available, apiBasePath }` (probed on boot).
+   - `quotaStatus: QuotaStatus` (subscribed to `firebase.ts` quota listener).
+   - `uploadProgress: UploadProgressInfo` + `uploadAbortRef` (`AbortController`).
+   - `isInitialSyncLoading`, `pendingDownloadError`, `uploadCancelledNotice`.
+
+AdContext (src/context/AdContext.tsx):
+- Intentionally decoupled and non-blocking in production:
+  - `adsEnabled = false`
+  - `showInterstitialVideo(cb)` immediately invokes `cb()` so APK downloads start
+    without interruption.
+
+1.4 Hash-Based SPA Router & Route Guarding
+--------------------------------------------------------------------------------
+Because the app deploys to static subpath hosting (GitHub Pages at `/App-drop/`),
+routing uses `window.location.hash` instead of the HTML5 History API.
+
+Hash <-> Route Mapping:
+- `#/` or empty                 -> `home` (`selectedCategory = 'All'`)
+- `#/apps/:appId`               -> `app-details` (`selectedAppId = :appId`)
+- `#/categories/:categoryName`  -> `categories` (`selectedCategory = decodeURIComponent(...)`)
+- `#/about`                     -> `about`
+- `#/privacy`                   -> `privacy`
+- `#/terms`                     -> `terms`
+- `#/contact`                   -> `contact`
+- `#/install-guide`             -> `install-guide`
+- `#/admin-login`               -> `admin-login`
+- `#/admin-dashboard`           -> `admin-dashboard` (Protected)
+- `#/admin-apps`                -> `admin-apps`      (Protected)
+- `#/admin-upload`              -> `admin-upload`    (Protected)
+- `#/admin-versions`            -> `admin-versions`  (Protected)
+- `#/admin-analytics`           -> `admin-analytics` (Protected)
+- `#/admin-storage`             -> `admin-storage`   (Protected)
+- `#/admin-activity`            -> `admin-activity`  (Protected)
+- `#/admin-settings`            -> `admin-settings`  (Protected)
+
+Route Guarding (src/App.tsx):
+- Public routes (`home`, `categories`, `app-details`, static pages) render inside
+  `max-w-7xl` container with `<Navbar />` and `<Footer />`.
+- Protected admin routes check `if (!isAdmin) return <AdminLogin />;`.
+- Authenticated admin routes render inside `<AdminLayout activeSection="...">` and
+  hide `<Footer />`.
+- Navigation calls `navigateTo(route, appId, category)` which updates React state,
+  writes `window.location.hash`, and triggers smooth scroll to top.
+
+1.5 Client-Side APK Inspection, Upload & Download Flow
+--------------------------------------------------------------------------------
+Upload Pipeline (`startApkUpload` in AppContext + `binaryStorage.ts`):
+1. Selection & Inspection (`stage: 'validating'`):
+   - Streams `File`/`Blob` in 2 MB slices via `inspectApkFile()`.
+   - Verifies ZIP magic header (`0x04034b50`), calculates full SHA-256 checksum, and
+     parses `AndroidManifest.xml` (AXML) via ZIP Central Directory lookup.
+   - Runs `validateApkAgainstApp()` (size limit default 500 MB, ZIP header, packageName
+     match, unique positive `versionCode`, 64-char SHA-256, certificate fingerprint).
+2. Multi-Tier Binary Persistence (`saveApkBinary`, `stage: 'uploading'`):
+   - Tier 1 (Local Browser): Stores Blob in IndexedDB (`AppDropBinaryDB`, store
+     `apk_binaries`) and Cache API (`appdrop-apk-cache`).
+   - Tier 2 (Express Server, if reachable): Streams 2 MB binary chunks sequentially to
+     `POST /api/apks/upload/init` -> `/chunk` -> `/complete` (with retry & abort), or
+     fallback single-POST `/api/apks/upload` (Multer, 500 MB max).
+   - Tier 3 (Firebase Cloud Storage, if bucket provisioned): Preflights bucket via
+     `isCloudStorageBucketAvailable()` (2.5s timeout, caches 404 in `sessionStorage` to
+     prevent SDK 10-min retry stalls), then uploads to `/published/{appId}/{versionId}/{file}`.
+   - Tier 4 (Firestore Binary Mirror, <= 100 MB, when quota allows): Splits binary into
+     600 KB raw slices (`~800 KB` base64), writes chunks to
+     `/apkBinaries/{versionId}/chunks/{index}` and manifest to `/apkBinaries/{versionId}`.
+3. Metadata Publish & Catalog Sync (`stage: 'publishing'` -> `'completed'`):
+   - Updates React state + `localStorage` immediately.
+   - Broadcasts `APP_PUBLISHED` over `BroadcastChannel('appdrop_realtime_channel')`.
+   - Syncs catalog item to Express `POST /api/catalog/publish`.
+   - Persists `apps/{appId}`, `apps/{appId}/versions/{versionId}`, `versions/{versionId}`,
+     and `auditLogs/{logId}` to Firestore via `runFirestoreWriteWithTimeout(..., 3500)`.
+   - Triggers `triggerDeploymentPipeline('app.published', ...)`.
+
+Download Resolution Flow (`AppCard` / `AppDetailsView` / `binaryStorage.ts`):
+1. Readiness Probe (`probeApkDownloadReadiness`):
+   - Checks if `downloadUrl` is an external HTTPS URL, or probes Express
+     `GET /api/apks/:versionId/status` (or `/App-drop/api/...` or `VITE_BACKEND_URL`).
+   - If Express has the intact `.apk` on disk, returns immediate native `<a download>`
+     URL: `{prefix}/api/apks/{versionId}/download?filename={resolvedName}`.
+2. Multi-Tier Fallback Retrieval (`downloadAndVerifyApk` -> `getApkBinary`):
+   - If direct server download is unavailable (e.g., static GitHub Pages host):
+     a) Check IndexedDB (`AppDropBinaryDB`)
+     b) Check Web Cache API (`appdrop-apk-cache`)
+     c) Check Express server download endpoint (if reachable)
+     d) Fetch Firebase Cloud Storage URL (if configured)
+     e) Reassemble ordered chunks from Firestore `/apkBinaries/{versionId}/chunks`
+   - Verifies integrity (`verifyApkBinary`: non-empty, valid ZIP header, matching SHA-256)
+     before creating a Blob URL and triggering browser download.
+3. Analytics Tracking (`trackDownloadAnalytics`):
+   - Generates unique `requestId` (`req_{ts}_{rand}`) for idempotency.
+   - Increments daily `DownloadStat` (`{YYYY-MM-DD}_{appId}_{versionId}`), syncs to
+     Express `/api/catalog/download-stat` and Firestore (`downloadEvents`, `downloadStats`).
+
+Permanent Deletion Cascade (`deleteApp`):
+1. Computes cascade targets (`collectCascadeVersionTargets`) across state, subcollections,
+   top-level `versions`, and `apkBinaries`.
+2. Writes local deletion tombstone (`appdrop_deleted_tombstones_v1`) and strips records
+   synchronously from UI (`filterOutDeletedAppRecords`).
+3. Broadcasts `APP_DELETED` over `BroadcastChannel`.
+4. Deletes binaries via Express `DELETE /api/catalog/apps/:appId` and `DELETE /api/apks/:versionId`,
+   Cloud Storage, IndexedDB/Cache API, and Firestore documents (`apkBinaries`, `versions`,
+   `apps`, `downloadStats`, `uploadSessions`).
+
+1.6 Multi-Tier Synchronization & Tombstone Reconciliation
+--------------------------------------------------------------------------------
+To keep public visitors and multiple admin tabs consistent across static and server hosts:
+1. Same-Origin Multi-Tab Sync:
+   - `BroadcastChannel('appdrop_realtime_channel')` handles `APP_PUBLISHED`, `APP_UPDATED`,
+     `APP_DELETED`, `APP_ARCHIVED`, `APP_RESTORED`, `VERSION_ROLLBACK`, and `STORAGE_PURGED`.
+2. Express Server Polling:
+   - When `backendStatus.available === true`, refreshes `GET /api/catalog?_t=...` every
+     5000ms (only when `document.visibilityState !== 'hidden'`), on window `focus`, and
+     on `visibilitychange`.
+3. Firestore Real-Time Listeners (`onSnapshot`):
+   - Subscribes to `apps` (public: `where('status', '==', 'published')`; admin: all),
+     `versions` (public: `where('status', '==', 'published')`; admin: all), and
+     `downloadStats`.
+4. Tombstone & Reconciliation Guards (`mergeServerCatalogApps`, `mergeServerCatalogVersions`):
+   - Ensures stale Firestore or server snapshots never resurrect a deleted app/version.
+
+================================================================================
+2. DATA MODEL & VALIDATION
+================================================================================
+
+2.1 Core Domain Entities (TypeScript Interfaces & Blueprint)
+--------------------------------------------------------------------------------
+Defined in `src/types/index.ts` and `firebase-blueprint.json`:
+
+1. AppRecord (`/apps/{appId}`):
+   - id: string (regex `^[a-zA-Z0-9_-]+$`, max 128)
+   - name: string (required, 1..100 chars)
+   - packageName: string (required, max 150, reverse-DNS)
+   - shortDescription: string (required, max 200)
+   - description: string (max 5000)
+   - category: string (required, max 50; e.g., Tools, Productivity, Personalization,
+     Media & Audio, Utilities)
+   - tags: string[]
+   - iconPath: string (max 500, URL or SVG data URI)
+   - screenshotPaths: string[]
+   - latestPublishedVersionId: string | null
+   - featured: boolean
+   - featuredOrder: number
+   - visibility: 'public' | 'unlisted'
+   - status: 'published' | 'draft' | 'archived'
+   - mandatoryUpdate: boolean
+   - minimumSupportedVersionCode: number | null
+   - createdAt: string (ISO 8601)
+   - updatedAt: string (ISO 8601)
+   - archivedAt: string | null
+
+2. VersionRecord (`/apps/{appId}/versions/{versionId}` & `/versions/{versionId}`):
+   - id: string
+   - appId: string
+   - versionName: string (1..50 chars)
+   - versionCode: number (positive integer <= 2,147,483,647)
+   - releaseNotes: string (max 5000)
+   - apkPath: string (max 500)
+   - apkSizeBytes: number
+   - sha256: string (64-char hex)
+   - signingCertificateSha256: string (e.g., `SHA256:FA:32:...`)
+   - status: 'uploading' | 'validating' | 'validated' | 'publishing' | 'published' | 'failed' | 'archived'
+   - isLatest: boolean
+   - publishedAt: string | null
+   - createdAt: string
+   - createdBy: string
+   - downloadUrl?: string
+   - originalFileName?: string
+
+3. ApkBinaryManifest (`/apkBinaries/{versionId}`):
+   - versionId: string (1..128)
+   - appId: string (1..128)
+   - fileName: string (1..255)
+   - totalBytes: number (1 .. 104,857,600 [100 MB])
+   - sha256: string (exact length 64)
+   - chunkCount: int (1 .. 250)
+   - chunkSize: int (1 .. 700,000; default 614,400 = 600 KB)
+   - uploadedAt: string (<= 64)
+   * Note: Strictly enforced `hasOnly` / `hasAll` keys in `firestore.rules`.
+
+4. ApkBinaryChunk (`/apkBinaries/{versionId}/chunks/{chunkId}`):
+   - index: int (0 .. 249)
+   - offset: number (>= 0)
+   - byteLength: int (1 .. 700,000)
+   - data: string (base64 slice, 1 .. 960,000 chars)
+   * Note: Strictly enforced `hasOnly` / `hasAll` keys in `firestore.rules`.
+
+5. UploadSession (`/uploadSessions/{sessionId}`):
+   - id, appId, versionId, originalFileName, expectedSizeBytes, uploadPath
+   - status: 'created' | 'uploading' | 'uploaded' | 'validating' | 'validated' | 'publishing' | 'published' | 'failed' | 'cancelled'
+   - uploadedAt, validationStartedAt, validatedAt, errorCode, errorMessage, createdAt
+
+6. DownloadEvent (`/downloadEvents/{eventId}`, append-only):
+   - id, appId, versionId, eventType: 'download_url_issued', createdAt, requestId
+
+7. DownloadStat (`/downloadStats/{statId}`, id = `${YYYY-MM-DD}_${appId}_${versionId}`):
+   - id, date (YYYY-MM-DD), appId, versionId, requestCount, updatedAt
+
+8. AuditLog (`/auditLogs/{logId}`, append-only):
+   - id, actorUid, actorEmail, appId, versionId, createdAt, requestId, result ('success' | 'failure'), details
+   - action: 'app.created' | 'app.updated' | 'app.archived' | 'app.restored' | 'app.deleted' |
+     'version.uploaded' | 'version.validated' | 'version.published' | 'version.rollback' |
+     'maintenance.toggled' | 'config.updated' | 'pipeline.triggered'
+
+9. DeploymentEvent (`/deploymentEvents/{eventId}`):
+   - id, event ('app.published' | 'app.updated' | 'app.deleted' | 'pipeline.manual_trigger'),
+     appId, appName, version, triggeredAt, actorEmail, status ('triggered' | 'queued' | 'completed' | 'failed'),
+     target, details
+
+10. SystemConfig (`/systemConfig/default`):
+   - maintenanceMode: boolean
+   - maintenanceMessage: string (max 500)
+   - maxUploadSizeBytes: number (default 500 * 1024 * 1024 = 524,288,000)
+   - updatedAt: string
+   - deploymentConfig?: { autoDeployOnMutation, githubRepo?, githubToken?, deployHookUrl?,
+     lastTriggeredAt?, lastEvent?, lastStatus?, lastDetails? }
+
+11. AdminUser (Auth Session Model):
+   - uid, email, displayName, photoURL, emailVerified, isAdmin
+
+2.2 Validation Rules & Pure Logic Modules
+--------------------------------------------------------------------------------
+All business rules are decoupled from React/DOM in `src/lib/*` so they execute in
+both browsers and `node:test` (`tsx --test`):
+
+- Package Name (`validatePackageName` in `src/lib/apkValidator.ts`):
+  - Regex: `/^[a-zA-Z_][a-zA-Z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_]*)+$/`
+  - Length: 3 to 150 characters, trimmed.
+- Version Code (`validateVersionCode`):
+  - Must be integer > 0 and <= 2,147,483,647 (32-bit signed max).
+  - Duplicate check against `existingCodes` unless `allowRollbackRestore = true`.
+- Full Package Policy (`validateApkAgainstApp`):
+  - `fileSizeBytes <= maxUploadSizeBytes` (default 500 MB)
+  - `isValidZip === true` (PK\x03\x04 magic bytes)
+  - `metadata.packageName === targetAppPackage`
+  - Valid unique `versionCode`
+  - 64-character hex `sha256`
+  - Non-empty `signingCertificateSha256`
+
+2.3 Streaming SHA-256 & Binary AndroidManifest.xml (AXML) Parser
+--------------------------------------------------------------------------------
+Implemented in `src/lib/apkValidator.ts` so APKs up to 500 MB never exhaust RAM:
+
+1. `Sha256Incremental`:
+   - Pure RFC 6234 SHA-256 implementation processing 64-byte blocks with preallocated
+     `Uint32Array(64)` message schedule.
+   - `calculateSha256(input, onProgress, signal)`:
+     - Small Blobs (<= 16 MB): hardware `crypto.subtle.digest('SHA-256', ...)`.
+     - Node.js tests: `node:crypto` streaming in 2 MB slices.
+     - Large Browser Blobs (> 16 MB): slices 2 MB chunks sequentially, feeds `Sha256Incremental`,
+       yields via `setTimeout(r, 0)` to keep UI/Cancel responsive, checks `AbortSignal`.
+2. `extractManifestMetadataFromFile(file)`:
+   - For files <= 32 MB: reads ArrayBuffer directly.
+   - For files > 32 MB: reads last 512 KB tail window to find End-of-Central-Directory
+     (`0x06054b50`), reads Central Directory (`0x02014b50`) if needed, finds
+     `AndroidManifest.xml` (handling bit-3 Data Descriptors where Local File Header
+     compressedSize is 0), and reads only the compressed manifest slice.
+   - Inflates method 8 (`deflate-raw`) via `DecompressionStream` (browser) or
+     `node:zlib.inflateRawSync` (Node).
+3. `decodeBinaryManifestAxml(manifestBytes)`:
+   - Verifies `RES_XML_TYPE` (`0x0003`) and String Pool chunk (`0x0001`), supporting
+     both UTF-8 and UTF-16LE encoded pools.
+   - Walks XML Start Element chunks (`0x0102`) dynamically to extract:
+     - `<manifest package="..." android:versionName="..." android:versionCode="...">`
+     - `<application android:label="...">`
+   - Generates deterministic `signingCertificateSha256` fingerprint seed if raw cert block
+     is not parsed, and falls back to filename heuristics only when manifest fields are
+     absent or resource-referenced (`@...`).
+
+2.4 Version Policy, Rollback & Deletion Reconciliation Helpers
+--------------------------------------------------------------------------------
+Implemented in `src/lib/versionPolicy.ts`:
+- `isAllowedVersionTransition(from, to)`:
+  - `uploading`  -> `['validating', 'failed']`
+  - `validating` -> `['validated', 'failed']`
+  - `validated`  -> `['publishing', 'failed']`
+  - `publishing` -> `['published', 'failed']`
+  - `published`  -> `['archived']`
+  - `failed`     -> `['uploading']`
+  - `archived`   -> `['published']`
+- `canRollbackToVersion(app, targetVersion)`:
+  - Rejects if `targetVersion.appId !== app.id`, `status !== 'published'`, or
+    `targetVersion.id === app.latestPublishedVersionId`.
+- `applyRollback(app, targetVersionId, versions)`:
+  - Pure immutable update setting `app.latestPublishedVersionId = targetVersionId` and
+    toggling `isLatest` across app versions.
+- `isUpdateMandatoryForClient(app, clientVersionCode)`:
+  - Returns `{ updateRequired: true }` if `app.mandatoryUpdate && clientVersionCode < minimumSupportedVersionCode`.
+- `calculateDeletionImpact(app, allVersions)`:
+  - Returns `{ versionCount, totalStorageBytes, latestVersionName }`.
+- Reconciliation & Tombstones:
+  - `collectCascadeVersionTargets`, `filterOutDeletedAppRecords`, `parseDeletedTombstones`,
+    `mergeDeletedTombstones`, `removeDeletedTombstone`, `mergeServerCatalogApps`,
+    `mergeServerCatalogVersions`, `extractDeletedVersionIds`.
+
+2.5 Analytics Aggregation, Download Formatting & Mobile Install Helpers
+--------------------------------------------------------------------------------
+- `src/lib/analyticsTracker.ts`:
+  - `generateRequestId()`: `req_${Date.now()}_${random}`
+  - `recordDownloadEvent(...)`: Deduplicates by `requestId`; updates or inserts daily
+    `DownloadStat` keyed by `${YYYY-MM-DD}_${appId}_${versionId}`.
+  - `computeDownloadAggregates(stats)`: Produces `{ totalDownloads, byApp, byVersion, dailyTrends }`.
+- `src/lib/downloadHelper.ts`:
+  - `sanitizeOriginalApkFileName`: Strips illegal FS characters `[/\\?%*:|"<>]` and
+    control chars, enforces `.apk` suffix.
+  - `formatApkDownloadFileName`: `{AppName}-v{Version}.apk`.
+  - `resolveApkDownloadFileName`: Prefers sanitized `originalFileName`, else formatted name.
+  - `estimateDownloadDuration(sizeBytes)`: Calculates 5G/Wi-Fi (7.5 MB/s) & 4G LTE (2.25 MB/s) ETAs.
+  - `resolveImmediateDownloadHref`: Returns direct HTTPS URL or `{prefix}/api/apks/{id}/download?filename=...`
+    when Express backend is available; returns `null` on static hosts needing Blob assembly.
+- `src/lib/mobileInstallHelper.ts`:
+  - `isAndroidDevice`, `isMobileDevice`, `detectDeviceBrand` (`samsung`, `pixel`, `xiaomi`,
+    `oneplus_oppo`, `generic`).
+  - `DEVICE_INSTRUCTIONS`: Step-by-step "Install unknown apps" guides per OEM (including
+    Samsung Auto Blocker & MIUI 10s countdown).
+  - `TROUBLESHOOTING_GUIDES` & `diagnoseInstallIssue(query)` covering `unknown_sources`,
+    `play_protect`, `cant_open_file`, `parse_error`, `app_conflict`, `storage_full`, `download_corrupt`.
+
+================================================================================
+3. DECOUPLED BACKEND & FIREBASE PLACEHOLDERS
+================================================================================
+
+3.1 Decoupled Persistence Strategy
+--------------------------------------------------------------------------------
+AppDrop is intentionally architected so the UI and client business logic remain
+completely decoupled from any single database vendor:
+- Offline / Local-First Cache: `localStorage` + `IndexedDB` (`AppDropBinaryDB`) +
+  Web Cache API (`appdrop-apk-cache`) allow the entire storefront, admin console, and
+  APK inspection pipeline to function even with no backend connected.
+- Manual Firebase Integration Layer (`src/lib/firebase.ts`): Isolated behind helper
+  wrappers (`shouldAttemptFirestoreWrite`, `runFirestoreWriteWithTimeout`,
+  `handleFirestoreError`). If Firebase credentials are placeholders or daily free-tier
+  quotas are exhausted, the circuit breaker disables remote Firestore network retries
+  and seamlessly falls back to local state + Express storage without breaking the UI.
+- Optional Express Backend (`server.ts`): Acts as a self-hosted disk-backed APK store
+  (`/uploads/apks`) and JSON catalog mirror (`/uploads/catalog.json`).
+
+3.2 Placeholder Configuration Files (.env.example & firebase-applet-config.json)
+--------------------------------------------------------------------------------
+To connect your own Firebase project and optional backend manually:
+
+Step A: Populate `.env` (from `.env.example`):
+  VITE_ADMIN_EMAIL="your-admin-google-email@gmail.com"
+  VITE_MAX_APK_SIZE_BYTES=524288000
+
+  # [FIREBASE PLACEHOLDERS - Replace from Firebase Console -> Project Settings]
+  VITE_FIREBASE_API_KEY="YOUR_FIREBASE_API_KEY"
+  VITE_FIREBASE_AUTH_DOMAIN="YOUR_PROJECT_ID.firebaseapp.com"
+  VITE_FIREBASE_PROJECT_ID="YOUR_PROJECT_ID"
+  VITE_FIREBASE_STORAGE_BUCKET="YOUR_PROJECT_ID.firebasestorage.app"
+  VITE_FIREBASE_MESSAGING_SENDER_ID="YOUR_MESSAGING_SENDER_ID"
+  VITE_FIREBASE_APP_ID="YOUR_FIREBASE_APP_ID"
+  VITE_FIREBASE_FIRESTORE_DATABASE_ID="(default)"
+  VITE_FIREBASE_OAUTH_CLIENT_ID=""
+
+  # [OPTIONAL STATIC-HOST BACKEND & CI/CD]
+  VITE_BACKEND_URL=""          # e.g., https://your-express-host.example.com
+  VITE_DEPLOY_HOOK_URL=""      # Optional webhook URL
+  GITHUB_REPO=""               # Server-only: owner/repo
+  GITHUB_TOKEN=""              # Server-only PAT (NEVER prefix with VITE_)
+  DEPLOY_HOOK_URL=""           # Server-only webhook
+
+Step B: Populate `firebase-applet-config.json` (fallback default config):
+  {
+    "projectId": "YOUR_PROJECT_ID",
+    "appId": "YOUR_FIREBASE_APP_ID",
+    "apiKey": "YOUR_FIREBASE_API_KEY",
+    "authDomain": "YOUR_PROJECT_ID.firebaseapp.com",
+    "firestoreDatabaseId": "(default)",
+    "storageBucket": "YOUR_PROJECT_ID.firebasestorage.app",
+    "messagingSenderId": "YOUR_MESSAGING_SENDER_ID",
+    "measurementId": "",
+    "oAuthClientId": "",
+    "recaptchaSiteKey": ""
+  }
+
+Note on Environment Precedence (`src/lib/firebase.ts`):
+- Every field in `firebaseConfig` checks `import.meta.env.VITE_FIREBASE_*` first,
+  then `process.env.VITE_FIREBASE_*`, then falls back to `firebase-applet-config.json`.
+- `vite.config.ts` also reads `VITE_ADMIN_EMAIL` from `process.env`, `.env.local`,
+  `.env`, and `firestore.rules` (regex matching `request.auth.token.email == "..."`),
+  and injects `import.meta.env.VITE_ADMIN_EMAIL` via Vite `define`.
+
+3.3 Manual Firebase Setup & Quota Circuit-Breaker Integration
+--------------------------------------------------------------------------------
+When wiring `src/lib/firebase.ts` manually:
+1. Initialize App & Auth:
+   - `initializeApp(firebaseConfig)` (singleton via `getApps()`)
+   - `getAuth(app)` + `GoogleAuthProvider` (`prompt: 'select_account'`)
+   - Admin check: `isAuthorizedAdminEmail(candidateEmail)` compares case-insensitively
+     against comma/space/semicolon-delimited `ADMIN_CONFIGURED_EMAIL`.
+2. Initialize Resilient Firestore:
+   - Startup purges legacy `firestore/*` IndexedDB caches (`window.indexedDB.databases()`)
+     so failed writes never get stuck in infinite SDK offline mutation backoff loops.
+   - Calls `initializeFirestore(app, { experimentalForceLongPolling: true, localCache: memoryLocalCache() }, firebaseConfig.firestoreDatabaseId)`.
+   - Silence noisy internal gRPC backoff logs (`setLogLevel('silent')`).
+3. Quota Circuit Breaker (Spark Free-Tier Protection):
+   - `runFirestoreWriteWithTimeout(op, 3500, contextLabel)`: Races every write against
+     a 3.5-second timeout.
+   - On `resource-exhausted`, quota text match, or timeout, `markQuotaExceeded(err)`:
+     a) Persists `{ dayKey, metric, message, lastOccurredAt }` in
+        `localStorage['appdrop_firestore_quota_state_v1']` keyed by Pacific calendar day
+        (`America/Los_Angeles`, since Firebase quotas reset at 00:00 UTC-8).
+     b) Calls `disableNetwork(db)` immediately to halt WriteStream loops.
+     c) Syncs quota state to Express `POST /api/catalog/quota` so other clients hydrate it.
+     d) Notifies subscribers (`QuotaNoticeBanner.tsx` & `StorageView.tsx`).
+   - `clearQuotaExceededAndReconnect()` re-enables network and runs `getDocFromServer(doc(db, 'test', 'connection'))`.
+
+3.4 Security Rules Specification (firestore.rules & storage.rules)
+--------------------------------------------------------------------------------
+Firestore Rules (`firestore.rules`):
+- Default deny: `match /{document=**} { allow read, write: if false; }`
+- Health check: `/test/connection` -> public read, no write.
+- `isAdmin()`: `request.auth != null && ((request.auth.token.email == "<ADMIN_EMAIL>" &&
+  request.auth.token.email_verified == true) || exists(/databases/$(database)/documents/admins/$(request.auth.uid)))`.
+- `/apps/{appId}` & `/apps/{appId}/versions/{versionId}` & `/versions/{versionId}`:
+  Public read; schema-validated writes (`isValidApp`, `isValidAppVersion`, `isValidId`).
+- `/apkBinaries/{versionId}` & `/chunks/{chunkId}`:
+  Strict schema enforcement (`isValidApkBinaryManifest` caps `totalBytes <= 104857600`,
+  `chunkCount <= 250`, `chunkSize <= 700000`, `sha256.size() == 64`; `isValidApkBinaryChunk`
+  caps `data.size() <= 960000`).
+- `/uploadSessions/{sessionId}`: Admin only.
+- `/downloadEvents/{eventId}`: Public create (`eventType == 'download_url_issued'`), Admin read/delete, update forbidden.
+- `/downloadStats/{statId}`: Public read/write with valid ID.
+- `/auditLogs/{logId}`: Create with required keys, Admin read/delete, update forbidden.
+- `/systemConfig/{configId}`: Public `get`, Admin `list`/`write`.
+
+Storage Rules (`storage.rules`):
+- Public read on `/app-assets/**` (create/update < 15 MB), `/staging/**`, `/published/**`,
+  and `/apks/**` (create/update < 500 MB); `delete: if isAdmin()` (requires `email_verified`
+  and `admin == true` custom claim).
+
+3.5 Optional Express Binary & Catalog Server API (server.ts)
+--------------------------------------------------------------------------------
+Runs on `PORT` (defaults to `3000`; ignores proxy port `8080` in dev) and mounts all
+API routes at BOTH `/api/...` and `/App-drop/api/...` prefixes:
+
+Catalog & Config Endpoints:
+- `GET  /api/catalog`              -> Returns `{ apps, versions, deletedAppIds, deletedVersionIds, downloadStats, systemConfig, firestoreQuota, updatedAt }`
+- `POST /api/catalog/publish`      -> Atomically upserts published app + version + stats to `uploads/catalog.json`
+- `POST /api/catalog/app`          -> Upserts app metadata
+- `POST /api/catalog/version`      -> Upserts version record / rollback state
+- `POST /api/catalog/config`       -> Updates `systemConfig`
+- `DELETE /api/catalog/apps/:appId`-> Tombstones app & deletes all associated `.apk` binaries on disk
+- `POST /api/catalog/download-stat`-> Increments persistent server download counter
+- `POST /api/catalog/quota`        -> Persists/clears Firestore quota state across clients
+
+APK Binary & Storage Endpoints:
+- `GET  /api/apks/stats`           -> Returns disk storage stats, file count, server readiness
+- `POST /api/apks/upload/init`     -> Initializes chunked `.apk.part` session (returns `chunkSize`: 2 MB)
+- `POST /api/apks/upload/chunk`    -> Appends raw `application/octet-stream` chunk
+- `POST /api/apks/upload/complete` -> Verifies size/SHA-256, atomically renames `.apk.part` -> `{versionId}.apk`, writes `.meta.json`
+- `DELETE /api/apks/upload/:versionId` -> Aborts & deletes `.apk.part`
+- `POST /api/apks/upload`          -> Single-request Multer upload fallback (500 MB limit)
+- `GET  /api/apks/:versionId/status`   -> Readiness probe (`ready`, `sizeBytes`, `sha256`, `deleted`)
+- `GET  /api/apks/:versionId/download` -> Streams intact `.apk` with `Content-Disposition: attachment` & Range support (rehydrates from Firestore `/apkBinaries` if disk was ephemeral)
+- `DELETE /api/apks/:versionId`        -> Deletes `{versionId}.apk` + `.meta.json` + tombstones version
+- `POST /api/apks/purge` | `/purge-all`-> Deletes all `.apk` files & resets catalog
+
+Pipeline Endpoint:
+- `POST /api/pipeline/trigger`     -> Server-side proxy that reads `process.env.GITHUB_REPO` + `GITHUB_TOKEN` or `DEPLOY_HOOK_URL` to trigger GitHub Actions without exposing tokens in client JS.
+
+SPA Serving:
+- Dev (`NODE_ENV !== 'production'`): Mounts `vite.middlewares`.
+- Prod (`NODE_ENV === 'production'`): Serves static `dist/` at `/` and `/App-drop`, with fallback `index.html`.
+
+================================================================================
+4. UI/UX DESIGN SYSTEM (LIQUID GLASS SPECIFICATION)
+================================================================================
+Defined in `src/theme/liquidGlassTokens.ts`, `src/index.css`, and
+`src/components/common/GlassComponents.tsx`.
+
+4.1 Typography Scale & Font Loading
+--------------------------------------------------------------------------------
+Font Family: `'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif`
+Loaded in `index.html` from Google Fonts (weights 400, 500, 600, 700, 800).
+
+Type Scale:
+- Display : 32px / line-height 38px / weight 800 / letter-spacing -0.03em
+- Headline: 24px / line-height 30px / weight 800 / letter-spacing -0.02em
+- Title   : 18px / line-height 24px / weight 700 / letter-spacing 0
+- Body    : 15px / line-height 22px / weight 400 / letter-spacing 0
+- Label   : 13px / line-height 18px / weight 600 / letter-spacing 0
+- Button  : 16px / line-height 20px / weight 700 / letter-spacing 0
+- Caption : 12px / line-height 16px / weight 500 / letter-spacing 0
+
+4.2 Light Mode & Dark Mode Token Dictionary
+--------------------------------------------------------------------------------
+Light Mode (`:root`):
+- `--lg-accent-start`    : #4F5BD5
+- `--lg-accent-end`      : #7B63E0
+- `--lg-on-accent`       : #FFFFFF
+- `--lg-ink`             : #14205C
+- `--lg-ink-muted`       : #3B4775
+- `--lg-glass-base`      : 255, 255, 255
+- `--lg-shadow-color`    : 30, 40, 100  (#1E2864)
+- `--lg-tint`            : 0.40
+- `--lg-tint-secondary`  : 0.18         (0.40 * 0.45)
+- `--lg-glass-border`    : rgba(255, 255, 255, 0.42)
+- `--lg-top-highlight`   : rgba(255, 255, 255, 0.60)
+- `--lg-specular`        : rgba(255, 255, 255, 0.33)
+- `--lg-success` / bg    : #0B6B4D / #D2F3E6
+- `--lg-info` / bg       : #0B5C73 / #CDEFF8
+- `--lg-neutral` / bg    : #434B72 / #E4E7F3
+- `--lg-error` / bg      : #B3261E / #FDE3E1
+- `--lg-badge-red`       : #E5352B
+- `--lg-backdrop-base`   : linear-gradient(160deg, #DDE6FF 0%, #EFE7FF 100%)
+
+Dark Mode (`.dark` class on `<html>`):
+- `--lg-accent-start`    : #A4AEFF
+- `--lg-accent-end`      : #B79CFF
+- `--lg-on-accent`       : #0E1230
+- `--lg-ink`             : #F2F5FF
+- `--lg-ink-muted`       : #C3CCEA
+- `--lg-glass-base`      : 60, 70, 120
+- `--lg-shadow-color`    : 0, 0, 0
+- `--lg-tint`            : 0.22
+- `--lg-tint-secondary`  : 0.099        (0.22 * 0.45)
+- `--lg-glass-border`    : rgba(255, 255, 255, 0.29)
+- `--lg-top-highlight`   : rgba(255, 255, 255, 0.42)
+- `--lg-specular`        : rgba(255, 255, 255, 0.23)
+- `--lg-success` / bg    : #7FE3C3 / #17423A
+- `--lg-info` / bg       : #8BDDF2 / #143E4D
+- `--lg-neutral` / bg    : #C9CEEE / #2F3453
+- `--lg-error` / bg      : #F2B8B5 / #4A2220
+- `--lg-badge-red`       : #E5352B
+- `--lg-backdrop-base`   : linear-gradient(160deg, #141A33 0%, #1E1838 100%)
+
+4.3 Ambient Backdrop & Glass Surface Recipes
+--------------------------------------------------------------------------------
+Static Backdrop (`.liquid-glass-backdrop` rendered via `<GlassBackdrop />`):
+- Fixed full viewport (`position: fixed; inset: 0; z-index: -1; pointer-events: none;`).
+- Base gradient: `var(--lg-backdrop-base)`.
+- `::before` layer renders 3 static radial color blobs (never animated for GPU perf):
+  - Blob 1: `circle at 18% 12%`, `rgba(123, 140, 255, 0.45)` -> transparent 44%
+  - Blob 2: `circle at 88% 28%`, `rgba(199, 155, 255, 0.45)` -> transparent 42%
+  - Blob 3: `circle at 28% 88%`, `rgba(110, 200, 255, 0.45)` -> transparent 43%
+
+Surface Variants (`src/index.css` & `GlassComponents.tsx`):
+- `.glass-surface` (cards, rows, chips, buttons — NO backdrop blur for fast scroll):
+  - `background: linear-gradient(135deg, rgba(var(--lg-glass-base), var(--lg-tint)) 0%, rgba(var(--lg-glass-base), var(--lg-tint-secondary)) 100%)`
+  - `border: 1px solid var(--lg-glass-border)`
+  - `box-shadow: inset 0 1.5px 0 0 var(--lg-top-highlight), var(--lg-shadow-1)`
+  - `::after` specular reflection: `radial-gradient(circle at 20% -10%, var(--lg-specular) 0%, transparent 55%)`
+- `.glass-surface-floating` (navbar, top breadcrumb strips):
+  - Adds `backdrop-filter: blur(18px) saturate(1.6)` + `var(--lg-shadow-2)`
+- `.glass-surface-dialog` (dialogs, bottom sheets, modals):
+  - Adds `backdrop-filter: blur(18px) saturate(1.6)` + `var(--lg-shadow-3)`
+
+4.4 Elevation Shadows, Shape Radii & 4px Spacing Grid
+--------------------------------------------------------------------------------
+Elevation Shadows:
+- Level 1 (`--lg-shadow-1`): `0 8px 8px rgba(var(--lg-shadow-color), 0.21)` (cards, chips)
+- Level 2 (`--lg-shadow-2`): `0 12px 14px rgba(var(--lg-shadow-color), 0.26)` (floating bars)
+- Level 3 (`--lg-shadow-3`): `0 16px 24px rgba(var(--lg-shadow-color), 0.30)` (dialogs, sheets)
+
+Shape Corner Radii:
+- Cards / List Rows / Hero / Media Panel : `28px` (AppCard uses `24px`/`28px`)
+- Bottom Sheets / Dialogs                : `32px`
+- Navbar / Capsules / Buttons / Chips    : `9999px` (pill/capsule)
+- Text Fields                            : `20px`
+- Image Thumbnails                       : `18px`
+- Semantic Tag Pills                     : `13px`
+
+4px Spacing & Sizing Tokens:
+- Scale                 : 4, 8, 12, 14, 16, 18, 24, 32 (px)
+- Min Touch Target      : `48px`
+- Search Bar Height     : `56px` (capsule with 42px trailing circular filter button)
+- Category Chip Height  : `48px` (`px-6`, `gap: 12px`)
+- Primary Button Height : `56px` (`px-6`, `font-weight: 700`, `16px`)
+- Icon Button Sizes     : `46px` (enforcing `min-w-[48px] min-h-[48px]`), Important `54px`
+- Text Field Height     : `54px`
+- Floating Navbar Height: `64px` mobile / `72px` sm+ (`sticky top-3`)
+- Icon Stroke Width     : `1.9px`
+
+4.5 Responsive Grid, Navigation & Component Primitives
+--------------------------------------------------------------------------------
+- Outer Shell: `max-w-7xl mx-auto px-4 sm:px-6 lg:px-8`
+- Home Storefront (`HomeView.tsx`):
+  - Centered `max-w-4xl mx-auto`
+  - Greeting header + theme/bell icon buttons
+  - 56px search capsule with inline clear + filter drawer toggle
+  - Horizontal scrolling category chip rail (`All`, `Tools`, `Productivity`, `Personalization`, `Media & Audio`, `Utilities`)
+  - App Catalog Grid: `grid grid-cols-1 sm:grid-cols-2 gap-[14px]`
+- Sticky Floating Navbar (`Navbar.tsx`):
+  - Capsule bar (`rounded-[9999px]`), 3 zones: Brand wordmark, center navigation links (`hidden md:flex`), trailing search (`hidden lg:block`) + theme toggle + admin controls.
+- Admin Console (`AdminLayout.tsx`):
+  - Desktop (`md+`): `w-64` sticky glass sidebar (`top-24`) + `flex-1 min-w-0` main viewport with floating breadcrumb header.
+  - Mobile (`< md`): Sidebar collapses into horizontal scrollable quick-pill nav bar inside the top breadcrumb strip.
+- Reusable Primitives (`GlassComponents.tsx`):
+  - `GlassBackdrop`, `GlassSurface`, `GlassButton`, `GlassIconButton`, `GlassChip`, `GlassTag`, `GlassToggle`.
+
+4.6 Motion Curves & Accessibility Constraints
+--------------------------------------------------------------------------------
+- Press Feedback (`.glass-pressable:active`): `transform: scale(0.98)` (`150ms cubic-bezier(0, 0, 0.2, 1)`).
+- Disabled State: `opacity: 0.40; cursor: not-allowed; transform: none`.
+- Selection Spring: `380ms`, damping `0.7`.
+- Screen Transition: `250ms ease-out`, `12px` slide distance.
+- Sheet Slide: `300ms ease-out`.
+- Focus Ring (`*:focus-visible`): `outline: 3px solid var(--lg-accent-start); outline-offset: 2px`.
+- Accessibility: Icon buttons enforce `aria-label` + `title` + >= 48px touch box; toggles use `role="switch"` and `aria-checked`.
+
+================================================================================
+5. CI/CD & DEPLOYMENT ARCHITECTURE
+================================================================================
+
+5.1 Vite Base Path & Build-Time Environment Injection
+--------------------------------------------------------------------------------
+`vite.config.ts`:
+- Sets `base: '/App-drop/'` so all compiled JS/CSS assets resolve cleanly on
+  `https://<username>.github.io/App-drop/`.
+- Resolves `VITE_ADMIN_EMAIL` cleanly across `process.env`, `.env.local`, `.env`, and
+  `firestore.rules`, injecting `import.meta.env.VITE_ADMIN_EMAIL` at build time.
+- Respects `DISABLE_HMR === 'true'` for headless container/agent stability.
+
+5.2 GitHub Actions Workflow (.github/workflows/deploy.yml)
+--------------------------------------------------------------------------------
+Trigger Events:
+- `push` to `main` branch
+- `workflow_dispatch` (manual GitHub UI trigger)
+- `repository_dispatch` types: `app_published`, `app_updated`, `app_deleted`,
+  `pipeline_rebuild`, `appdrop_sync`
+
+Permissions & Concurrency:
+- `permissions`: `contents: read`, `pages: write`, `id-token: write`
+- `concurrency`: `{ group: 'pages', cancel-in-progress: false }`
+
+Job 1 (`build-and-test` on `ubuntu-latest`):
+1. `actions/checkout@v4`
+2. `oven-sh/setup-bun@v2` (`bun-version: latest`)
+3. `actions/cache@v4` caching `~/.bun/install/cache` keyed on `**/bun.lockb`
+4. `bun install --frozen-lockfile`
+5. `bun run test` (executes all 7 decoupled `node:test` suites via `tsx`)
+6. `bun run build` (`vite build` outputting `./dist`) with GitHub Secrets injected:
+   - `VITE_ADMIN_EMAIL`                  <- `secrets.ADMIN_EMAIL`
+   - `VITE_FIREBASE_API_KEY`             <- `secrets.FIREBASE_API_KEY`
+   - `VITE_FIREBASE_AUTH_DOMAIN`         <- `secrets.FIREBASE_AUTH_DOMAIN`
+   - `VITE_FIREBASE_PROJECT_ID`          <- `secrets.FIREBASE_PROJECT_ID`
+   - `VITE_FIREBASE_STORAGE_BUCKET`      <- `secrets.FIREBASE_STORAGE_BUCKET`
+   - `VITE_FIREBASE_MESSAGING_SENDER_ID` <- `secrets.FIREBASE_MESSAGING_SENDER_ID`
+   - `VITE_FIREBASE_APP_ID`              <- `secrets.FIREBASE_APP_ID`
+   - `VITE_FIREBASE_FIRESTORE_DATABASE_ID` <- `secrets.FIREBASE_FIRESTORE_DATABASE_ID`
+   - `VITE_FIREBASE_OAUTH_CLIENT_ID`     <- `secrets.FIREBASE_OAUTH_CLIENT_ID`
+   - `VITE_DEPLOY_HOOK_URL`              <- `secrets.DEPLOY_HOOK_URL`
+   - `VITE_BACKEND_URL`                  <- `secrets.BACKEND_URL`
+7. `actions/upload-pages-artifact@v3` (`path: './dist'`)
+
+Job 2 (`deploy` on `ubuntu-latest`, `needs: build-and-test`):
+- `environment`: `name: github-pages`, `url: ${{ steps.deployment.outputs.page_url }}`
+- Runs `actions/deploy-pages@v4`
+
+5.3 Automated Pipeline Trigger (repository_dispatch & Deploy Hooks)
+--------------------------------------------------------------------------------
+Implemented in `src/lib/pipelineTrigger.ts`:
+Whenever an admin publishes, updates, deletes an app, or clicks manual rebuild:
+1. Logs immutable `DeploymentEvent` in Firestore `/deploymentEvents/{eventId}` (if
+   Firestore quota allows).
+2. Merges latest `deploymentConfig` status into `/systemConfig/default`.
+3. If `VITE_DEPLOY_HOOK_URL` (or per-call `deployHookUrl`) is set, POSTs JSON
+   `{ event_type, client_payload }`.
+4. Pings `POST /api/pipeline/trigger` on Express server, which safely uses server-only
+   `process.env.GITHUB_TOKEN` + `GITHUB_REPO` to call
+   `https://api.github.com/repos/{owner}/{repo}/dispatches` without leaking PATs
+   into frontend bundles.
+
+5.4 Step-by-Step From-Scratch Rebuild Checklist
+--------------------------------------------------------------------------------
+1. Scaffold project: Initialize Vite + React + TypeScript + Tailwind v4 (`@tailwindcss/vite`).
+2. Configure design system: Copy `liquidGlassTokens.ts`, `index.css`, `GlassComponents.tsx`,
+   and load `Plus Jakarta Sans` in `index.html`.
+3. Build pure logic layer (`src/lib/*`): Implement `types/index.ts`, `apkValidator.ts`,
+   `versionPolicy.ts`, `analyticsTracker.ts`, `downloadHelper.ts`, `mobileInstallHelper.ts`,
+   and verify all 7 modules with `tsx --test`.
+4. Wire decoupled persistence: Implement `binaryStorage.ts` (IDB + Cache API + optional
+   Express + optional GCS + Firestore chunk fallback) and `firebase.ts` (quota circuit
+   breaker + placeholder config fallback).
+5. Build global state & router: Implement `AppContext.tsx` (hash router, BroadcastChannel,
+   polling, snapshot sync, upload/delete orchestrators) and `AdContext.tsx`.
+6. Build UI views: Public (`Navbar`, `HomeView`, `AppCard`, `AppDetailsView`,
+   `StaticPages`, `MaintenanceBanner`, `Footer`) and Admin (`AdminLogin`, `AdminLayout`,
+   `AdminDashboard`, `AppManager`, `ApkUploader`, `VersionManager`, `AnalyticsView`,
+   `StorageView`, `ActivityLogView`, `SettingsView`).
+7. Configure optional Express server (`server.ts`) for local/cloud disk APK streaming.
+8. Connect Firebase manually: Replace placeholder values in `.env` and
+   `firebase-applet-config.json`, then deploy `firestore.rules` and `storage.rules`.
+9. Configure GitHub Repository Secrets (`ADMIN_EMAIL`, `FIREBASE_*`, optional `BACKEND_URL`),
+   enable GitHub Pages (Source: GitHub Actions), and push `main` to deploy via
+   `.github/workflows/deploy.yml`.
+================================================================================

@@ -1,0 +1,226 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == "mh3620305@gmail.com" && request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidApp(data) {
+      return data.keys().hasAll(['id', 'name', 'packageName', 'shortDescription', 'category', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'name', 'packageName', 'shortDescription', 'description', 'category', 'tags',
+          'iconPath', 'screenshotPaths', 'latestPublishedVersionId', 'featured', 'featuredOrder',
+          'visibility', 'status', 'mandatoryUpdate', 'minimumSupportedVersionCode',
+          'createdAt', 'updatedAt', 'archivedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.packageName is string && data.packageName.size() >= 3 && data.packageName.size() <= 150 &&
+        data.shortDescription is string && data.shortDescription.size() <= 200 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 50 &&
+        data.status in ['published', 'draft', 'archived'] &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() <= 64 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 5000)) &&
+        (!('iconPath' in data) || (data.iconPath is string && data.iconPath.size() <= 5000)) &&
+        (!('tags' in data) || (data.tags is list && data.tags.size() <= 20)) &&
+        (!('screenshotPaths' in data) || (data.screenshotPaths is list && data.screenshotPaths.size() <= 20)) &&
+        (!('visibility' in data) || data.visibility in ['public', 'unlisted']);
+    }
+
+    function isValidAppVersion(data) {
+      return data.keys().hasAll(['id', 'appId', 'versionName', 'versionCode', 'apkSizeBytes', 'sha256', 'status', 'isLatest', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'appId', 'versionName', 'versionCode', 'releaseNotes', 'apkPath', 'apkSizeBytes',
+          'sha256', 'signingCertificateSha256', 'status', 'isLatest', 'publishedAt', 'createdAt',
+          'createdBy', 'downloadUrl', 'originalFileName'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.appId) &&
+        data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 50 &&
+        data.versionCode is int && data.versionCode > 0 && data.versionCode <= 2147483647 &&
+        data.apkSizeBytes is number && data.apkSizeBytes >= 0 && data.apkSizeBytes <= 1073741824 &&
+        data.sha256 is string && data.sha256.size() == 64 &&
+        data.status in ['uploading', 'validating', 'validated', 'publishing', 'published', 'failed', 'archived'] &&
+        data.isLatest is bool &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        (!('releaseNotes' in data) || (data.releaseNotes is string && data.releaseNotes.size() <= 5000)) &&
+        (!('apkPath' in data) || (data.apkPath is string && data.apkPath.size() <= 500)) &&
+        (!('signingCertificateSha256' in data) || (data.signingCertificateSha256 is string && data.signingCertificateSha256.size() <= 200)) &&
+        (!('downloadUrl' in data) || data.downloadUrl == null || (data.downloadUrl is string && data.downloadUrl.size() <= 1000)) &&
+        (!('originalFileName' in data) || (data.originalFileName is string && data.originalFileName.size() <= 255));
+    }
+
+    function isValidApkBinaryManifest(data) {
+      return data.keys().hasAll(['versionId', 'appId', 'fileName', 'totalBytes', 'sha256', 'chunkCount', 'chunkSize', 'uploadedAt']) &&
+        data.keys().hasOnly(['versionId', 'appId', 'fileName', 'totalBytes', 'sha256', 'chunkCount', 'chunkSize', 'uploadedAt']) &&
+        isValidId(data.versionId) &&
+        isValidId(data.appId) &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 255 &&
+        data.totalBytes is number && data.totalBytes >= 1 && data.totalBytes <= 104857600 &&
+        data.sha256 is string && data.sha256.size() == 64 &&
+        data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 250 &&
+        data.chunkSize is int && data.chunkSize >= 1 && data.chunkSize <= 700000 &&
+        data.uploadedAt is string && data.uploadedAt.size() <= 64;
+    }
+
+    function isValidApkBinaryChunk(data) {
+      return data.keys().hasAll(['index', 'offset', 'byteLength', 'data']) &&
+        data.keys().hasOnly(['index', 'offset', 'byteLength', 'data']) &&
+        data.index is int && data.index >= 0 && data.index <= 249 &&
+        data.offset is number && data.offset >= 0 &&
+        data.byteLength is int && data.byteLength >= 1 && data.byteLength <= 700000 &&
+        data.data is string && data.data.size() >= 1 && data.data.size() <= 960000;
+    }
+
+    function isValidDownloadEvent(data) {
+      return data.keys().hasAll(['id', 'appId', 'versionId', 'eventType', 'requestId', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'appId', 'versionId', 'eventType', 'requestId', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.appId) &&
+        isValidId(data.versionId) &&
+        data.eventType == 'download_url_issued' &&
+        data.requestId is string && data.requestId.size() >= 1 && data.requestId.size() <= 128 &&
+        data.createdAt is string && data.createdAt.size() <= 64;
+    }
+
+    function isValidDownloadStat(data) {
+      return data.keys().hasAll(['id', 'date', 'appId', 'versionId', 'requestCount', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'date', 'appId', 'versionId', 'requestCount', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.date is string && data.date.size() == 10 &&
+        isValidId(data.appId) &&
+        isValidId(data.versionId) &&
+        data.requestCount is number && data.requestCount >= 0 && data.requestCount <= 100000000 &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['id', 'actorEmail', 'action', 'result', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'actorUid', 'actorEmail', 'action', 'appId', 'versionId', 'requestId', 'result', 'details', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.actorEmail is string && data.actorEmail.size() <= 150 &&
+        data.action is string && data.action.size() <= 64 &&
+        data.result in ['success', 'failure'] &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        (!('details' in data) || (data.details is string && data.details.size() <= 1000));
+    }
+
+    function isValidSystemConfig(data) {
+      return data.keys().hasAll(['maintenanceMode', 'maintenanceMessage', 'maxUploadSizeBytes', 'updatedAt']) &&
+        data.keys().hasOnly(['maintenanceMode', 'maintenanceMessage', 'maxUploadSizeBytes', 'updatedAt', 'deploymentConfig']) &&
+        data.maintenanceMode is bool &&
+        data.maintenanceMessage is string && data.maintenanceMessage.size() <= 500 &&
+        data.maxUploadSizeBytes is number && data.maxUploadSizeBytes >= 1048576 && data.maxUploadSizeBytes <= 1073741824 &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    // Connection health check
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Private admin registry (read-only by self or admin)
+    match /admins/{adminUid} {
+      allow get: if isAdmin() || (isSignedIn() && request.auth.uid == adminUid);
+      allow list, write: if false;
+    }
+
+    match /apps/{appId} {
+      allow get: if isValidId(appId) && (resource.data.status == 'published' || isAdmin());
+      allow list: if resource.data.status == 'published' || isAdmin();
+      allow create: if isAdmin() && isValidId(appId) && isValidApp(incoming());
+      allow update: if isAdmin() && isValidId(appId) && isValidApp(incoming());
+      allow delete: if isAdmin() && isValidId(appId);
+
+      match /versions/{versionId} {
+        allow get: if isValidId(appId) && isValidId(versionId) && (resource.data.status == 'published' || isAdmin());
+        allow list: if resource.data.status == 'published' || isAdmin();
+        allow create: if isAdmin() && isValidId(appId) && isValidId(versionId) && isValidAppVersion(incoming());
+        allow update: if isAdmin() && isValidId(appId) && isValidId(versionId) && isValidAppVersion(incoming());
+        allow delete: if isAdmin() && isValidId(appId) && isValidId(versionId);
+      }
+    }
+
+    match /versions/{versionId} {
+      allow get: if isValidId(versionId) && (resource.data.status == 'published' || isAdmin());
+      allow list: if resource.data.status == 'published' || isAdmin();
+      allow create: if isAdmin() && isValidId(versionId) && isValidAppVersion(incoming());
+      allow update: if isAdmin() && isValidId(versionId) && isValidAppVersion(incoming());
+      allow delete: if isAdmin() && isValidId(versionId);
+    }
+
+    match /apkBinaries/{versionId} {
+      allow get: if isValidId(versionId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(versionId) && isValidApkBinaryManifest(incoming());
+      allow update: if isAdmin() && isValidId(versionId) && isValidApkBinaryManifest(incoming());
+      allow delete: if isAdmin() && isValidId(versionId);
+
+      match /chunks/{chunkId} {
+        allow get: if isValidId(versionId) && isValidId(chunkId);
+        allow list: if isValidId(versionId);
+        allow create: if isAdmin() && isValidId(versionId) && isValidId(chunkId) && isValidApkBinaryChunk(incoming());
+        allow update: if isAdmin() && isValidId(versionId) && isValidId(chunkId) && isValidApkBinaryChunk(incoming());
+        allow delete: if isAdmin() && isValidId(versionId) && isValidId(chunkId);
+      }
+    }
+
+    match /uploadSessions/{sessionId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /downloadEvents/{eventId} {
+      allow create: if isValidId(eventId) && isValidDownloadEvent(incoming());
+      allow read, delete: if isAdmin();
+      allow update: if false;
+    }
+
+    match /downloadStats/{statId} {
+      allow get: if isValidId(statId);
+      allow list: if isAdmin() || resource.data.requestCount >= 0;
+      allow create: if isValidId(statId) && isValidDownloadStat(incoming());
+      allow update: if isValidId(statId) && isValidDownloadStat(incoming());
+      allow delete: if isAdmin() && isValidId(statId);
+    }
+
+    match /auditLogs/{logId} {
+      allow create: if isAdmin() && isValidId(logId) && isValidAuditLog(incoming());
+      allow read, delete: if isAdmin();
+      allow update: if false;
+    }
+
+    match /deploymentEvents/{eventId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /systemConfig/{configId} {
+      allow get: if isValidId(configId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(configId) && isValidSystemConfig(incoming());
+      allow update: if isAdmin() && isValidId(configId) && isValidSystemConfig(incoming());
+      allow delete: if false;
+    }
+  }
+}

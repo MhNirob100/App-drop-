@@ -1,0 +1,198 @@
+{
+  "entities": {
+    "AppRecord": {
+      "title": "AppRecord",
+      "description": "Android application catalog entry",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "packageName": { "type": "string", "minLength": 3, "maxLength": 150 },
+        "shortDescription": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 5000 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "tags": { "type": "array" },
+        "iconPath": { "type": "string", "maxLength": 5000 },
+        "screenshotPaths": { "type": "array" },
+        "latestPublishedVersionId": { "type": "string", "maxLength": 128 },
+        "featured": { "type": "boolean" },
+        "featuredOrder": { "type": "number" },
+        "visibility": { "type": "string", "enum": ["public", "unlisted"] },
+        "status": { "type": "string", "enum": ["published", "draft", "archived"] },
+        "mandatoryUpdate": { "type": "boolean" },
+        "minimumSupportedVersionCode": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "archivedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "name", "packageName", "shortDescription", "category", "status", "createdAt", "updatedAt"]
+    },
+    "VersionRecord": {
+      "title": "VersionRecord",
+      "description": "APK release metadata, SHA-256 checksum, and signing fingerprint",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "appId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "versionName": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "versionCode": { "type": "integer" },
+        "releaseNotes": { "type": "string", "maxLength": 5000 },
+        "apkPath": { "type": "string", "maxLength": 500 },
+        "apkSizeBytes": { "type": "number" },
+        "sha256": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "signingCertificateSha256": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["uploading", "validating", "validated", "publishing", "published", "failed", "archived"] },
+        "isLatest": { "type": "boolean" },
+        "publishedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "createdBy": { "type": "string", "maxLength": 150 },
+        "downloadUrl": { "type": "string", "maxLength": 1000 },
+        "originalFileName": { "type": "string", "maxLength": 255 }
+      },
+      "required": ["id", "appId", "versionName", "versionCode", "apkSizeBytes", "sha256", "status", "isLatest", "createdAt"]
+    },
+    "ApkBinaryManifest": {
+      "title": "ApkBinaryManifest",
+      "description": "Metadata manifest for chunked APK storage mirror in Firestore",
+      "type": "object",
+      "properties": {
+        "versionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "appId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "totalBytes": { "type": "number" },
+        "sha256": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "chunkCount": { "type": "integer" },
+        "chunkSize": { "type": "integer" },
+        "uploadedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["versionId", "appId", "fileName", "totalBytes", "sha256", "chunkCount", "chunkSize", "uploadedAt"]
+    },
+    "ApkBinaryChunk": {
+      "title": "ApkBinaryChunk",
+      "description": "Single base64 slice of an APK binary",
+      "type": "object",
+      "properties": {
+        "index": { "type": "integer" },
+        "offset": { "type": "number" },
+        "byteLength": { "type": "integer" },
+        "data": { "type": "string", "minLength": 1, "maxLength": 960000 }
+      },
+      "required": ["index", "offset", "byteLength", "data"]
+    },
+    "DownloadEvent": {
+      "title": "DownloadEvent",
+      "description": "Append-only idempotent download event",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "appId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "versionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "eventType": { "type": "string", "enum": ["download_url_issued"] },
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "appId", "versionId", "eventType", "requestId", "createdAt"]
+    },
+    "DownloadStat": {
+      "title": "DownloadStat",
+      "description": "Daily aggregate download counter",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "appId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "versionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "requestCount": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "date", "appId", "versionId", "requestCount", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only administrative audit entry",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 150 },
+        "action": { "type": "string", "maxLength": 64 },
+        "appId": { "type": "string", "maxLength": 128 },
+        "versionId": { "type": "string", "maxLength": 128 },
+        "requestId": { "type": "string", "maxLength": 128 },
+        "result": { "type": "string", "enum": ["success", "failure"] },
+        "details": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "actorEmail", "action", "result", "createdAt"]
+    },
+    "DeploymentEvent": {
+      "title": "DeploymentEvent",
+      "description": "CI/CD pipeline trigger log entry",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "event": { "type": "string", "maxLength": 64 },
+        "triggeredAt": { "type": "string", "maxLength": 64 },
+        "actorEmail": { "type": "string", "maxLength": 150 },
+        "status": { "type": "string", "enum": ["triggered", "queued", "completed", "failed"] },
+        "target": { "type": "string", "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 1000 }
+      },
+      "required": ["id", "event", "triggeredAt", "actorEmail", "status", "target"]
+    },
+    "SystemConfig": {
+      "title": "SystemConfig",
+      "description": "Global platform configuration",
+      "type": "object",
+      "properties": {
+        "maintenanceMode": { "type": "boolean" },
+        "maintenanceMessage": { "type": "string", "maxLength": 500 },
+        "maxUploadSizeBytes": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["maintenanceMode", "maintenanceMessage", "maxUploadSizeBytes", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/apps/{appId}": {
+      "schema": { "$ref": "AppRecord" },
+      "description": "Publicly readable published apps; admin-only writes"
+    },
+    "/apps/{appId}/versions/{versionId}": {
+      "schema": { "$ref": "VersionRecord" },
+      "description": "App release history subcollection"
+    },
+    "/versions/{versionId}": {
+      "schema": { "$ref": "VersionRecord" },
+      "description": "Top-level mirrored versions collection for catalog queries"
+    },
+    "/apkBinaries/{versionId}": {
+      "schema": { "$ref": "ApkBinaryManifest" },
+      "description": "Chunked APK manifest mirror"
+    },
+    "/apkBinaries/{versionId}/chunks/{chunkId}": {
+      "schema": { "$ref": "ApkBinaryChunk" },
+      "description": "Individual APK binary slices"
+    },
+    "/downloadEvents/{eventId}": {
+      "schema": { "$ref": "DownloadEvent" },
+      "description": "Append-only public download events"
+    },
+    "/downloadStats/{statId}": {
+      "schema": { "$ref": "DownloadStat" },
+      "description": "Daily aggregate download counters"
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "AuditLog" },
+      "description": "Admin-only audit trail"
+    },
+    "/deploymentEvents/{eventId}": {
+      "schema": { "$ref": "DeploymentEvent" },
+      "description": "Admin-only CI/CD trigger logs"
+    },
+    "/systemConfig/{configId}": {
+      "schema": { "$ref": "SystemConfig" },
+      "description": "Publicly readable global config; admin-only writes"
+    }
+  }
+}

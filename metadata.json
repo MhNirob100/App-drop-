@@ -1,0 +1,6 @@
+{
+  "name": "AppDrop",
+  "description": "Android APK Distribution Hub with Liquid Glass interface, binary manifest verification, version rollback controls, and decoupled multi-tier storage.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

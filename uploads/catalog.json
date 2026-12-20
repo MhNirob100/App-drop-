@@ -1,0 +1,15 @@
+{
+  "apps": [],
+  "versions": [],
+  "deletedAppIds": {},
+  "deletedVersionIds": {},
+  "downloadStats": [],
+  "systemConfig": {
+    "maintenanceMode": false,
+    "maintenanceMessage": "AppDrop is undergoing scheduled maintenance. Downloads may briefly pause while packages are re-indexed.",
+    "maxUploadSizeBytes": 524288000,
+    "updatedAt": "1970-01-01T00:00:00.000Z"
+  },
+  "firestoreQuota": null,
+  "updatedAt": "2026-12-20T15:43:30.433Z"
+}
