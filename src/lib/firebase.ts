@@ -209,7 +209,7 @@ if (isFirebaseConfigured && typeof window !== 'undefined') {
     firestoreDb = initializeFirestore(
       firebaseApp,
       {
-        experimentalForceLongPolling: true,
+        experimentalAutoDetectLongPolling: true,
         localCache: memoryLocalCache(),
       },
       firebaseConfig.firestoreDatabaseId
@@ -258,17 +258,31 @@ export function handleFirestoreError(
 
 async function testConnection(): Promise<void> {
   if (!firestoreDb || !isFirebaseConfigured || quotaState.exceeded) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   try {
     await getDocFromServer(doc(firestoreDb, 'test', 'connection'));
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+    const code = String((error as { code?: string })?.code ?? '').toLowerCase();
+    const msg = error instanceof Error ? error.message.toLowerCase() : String(error ?? '').toLowerCase();
+    // Transient network drops or unavailable preview connections are not config errors.
+    if (
+      code === 'unavailable' ||
+      code === 'deadline-exceeded' ||
+      msg.includes('the client is offline') ||
+      msg.includes('network')
+    ) {
+      return;
+    }
+    if (code === 'invalid-argument' || code === 'not-found') {
+      console.warn('Firestore connection check warning:', error);
     }
   }
 }
 
 if (typeof window !== 'undefined' && isFirebaseConfigured) {
-  void testConnection();
+  setTimeout(() => {
+    void testConnection();
+  }, 1500);
 }
 
 export function shouldAttemptFirestoreWrite(): boolean {
